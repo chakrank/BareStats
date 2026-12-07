@@ -9,6 +9,89 @@ static void* __cdecl AdlMalloc(int size) {
     return std::malloc(size);
 }
 
+__declspec(noinline) static int SafeAdlInit(
+    AdlCollector::ADL2_Main_Control_Create_t fn2,
+    AdlCollector::ADL_Main_Control_Create_t fn1,
+    AdlCollector::ADL_MAIN_MALLOC_CALLBACK mallocCb,
+    void** outContext)
+{
+    __try {
+        if (fn2) {
+            return fn2(mallocCb, 1, outContext);
+        } else if (fn1) {
+            return fn1(mallocCb, 1);
+        }
+        return -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+__declspec(noinline) static void SafeAdlDestroy(
+    AdlCollector::ADL2_Main_Control_Destroy_t fn2,
+    AdlCollector::ADL_Main_Control_Destroy_t fn1,
+    void* context)
+{
+    __try {
+        if (fn2 && context) {
+            fn2(context);
+        } else if (fn1) {
+            fn1();
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+__declspec(noinline) static int SafeAdlGetAdapterCount(
+    AdlCollector::ADL2_Adapter_NumberOfAdapters_Get_t fn2,
+    AdlCollector::ADL_Adapter_NumberOfAdapters_Get_t fn1,
+    void* context,
+    int* outNum)
+{
+    __try {
+        if (fn2 && context) {
+            return fn2(context, outNum);
+        } else if (fn1) {
+            return fn1(outNum);
+        }
+        return -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+__declspec(noinline) static int SafeAdlGetAdapterInfo(
+    AdlCollector::ADL2_Adapter_AdapterInfo_Get_t fn2,
+    AdlCollector::ADL_Adapter_AdapterInfo_Get_t fn1,
+    void* context,
+    AdlAdapterInfo* infoArray,
+    int size)
+{
+    __try {
+        if (fn2 && context) {
+            return fn2(context, infoArray, size);
+        } else if (fn1) {
+            return fn1(infoArray, size);
+        }
+        return -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+__declspec(noinline) bool SafeExecuteAdlQuery(
+    const AdlCollector* self,
+    int adlAdapterIndex,
+    bool needMem,
+    AdlCollector::AdlRawQueryData* out)
+{
+    __try {
+        return self->QueryDeviceRaw(adlAdapterIndex, needMem, out);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 AdlCollector::AdlCollector(const char* customDllPath) {
     LoadAdl(customDllPath);
 }
@@ -69,13 +152,7 @@ bool AdlCollector::LoadAdl(const char* customDllPath) {
     fnAdl2AdapterMemoryInfoGet_ = (ADL2_Adapter_MemoryInfo_Get_t)GetProcAddress(adlDll_, "ADL2_Adapter_MemoryInfo_Get");
     fnAdlAdapterMemoryInfoGet_ = (ADL_Adapter_MemoryInfo_Get_t)GetProcAddress(adlDll_, "ADL_Adapter_MemoryInfo_Get");
 
-    int initRes = -1;
-    if (fnAdl2MainControlCreate_) {
-        initRes = fnAdl2MainControlCreate_(AdlMalloc, 1, &context_);
-    } else if (fnAdlMainControlCreate_) {
-        initRes = fnAdlMainControlCreate_(AdlMalloc, 1);
-    }
-
+    int initRes = SafeAdlInit(fnAdl2MainControlCreate_, fnAdlMainControlCreate_, AdlMalloc, &context_);
     if (initRes != 0) {
         UnloadAdl();
         return false;
@@ -87,12 +164,7 @@ bool AdlCollector::LoadAdl(const char* customDllPath) {
 
 void AdlCollector::UnloadAdl() {
     if (isAvailable_) {
-        if (fnAdl2MainControlDestroy_ && context_) {
-            fnAdl2MainControlDestroy_(context_);
-            context_ = nullptr;
-        } else if (fnAdlMainControlDestroy_) {
-            fnAdlMainControlDestroy_();
-        }
+        SafeAdlDestroy(fnAdl2MainControlDestroy_, fnAdlMainControlDestroy_, context_);
     }
     context_ = nullptr;
 
@@ -138,15 +210,7 @@ void AdlCollector::Shutdown() {
 
 int AdlCollector::ResolveAmdAdapterIndex(uint32_t deviceIndex) {
     int numAdapters = 0;
-    if (fnAdl2AdapterNumberOfAdaptersGet_ && context_) {
-        if (fnAdl2AdapterNumberOfAdaptersGet_(context_, &numAdapters) != 0 || numAdapters <= 0) {
-            return -1;
-        }
-    } else if (fnAdlAdapterNumberOfAdaptersGet_) {
-        if (fnAdlAdapterNumberOfAdaptersGet_(&numAdapters) != 0 || numAdapters <= 0) {
-            return -1;
-        }
-    } else {
+    if (SafeAdlGetAdapterCount(fnAdl2AdapterNumberOfAdaptersGet_, fnAdlAdapterNumberOfAdaptersGet_, context_, &numAdapters) != 0 || numAdapters <= 0) {
         return -1;
     }
 
@@ -155,13 +219,7 @@ int AdlCollector::ResolveAmdAdapterIndex(uint32_t deviceIndex) {
         info.iSize = sizeof(AdlAdapterInfo);
     }
 
-    int getInfoRes = -1;
-    if (fnAdl2AdapterAdapterInfoGet_ && context_) {
-        getInfoRes = fnAdl2AdapterAdapterInfoGet_(context_, adapterInfos.data(), static_cast<int>(sizeof(AdlAdapterInfo) * numAdapters));
-    } else if (fnAdlAdapterAdapterInfoGet_) {
-        getInfoRes = fnAdlAdapterAdapterInfoGet_(adapterInfos.data(), static_cast<int>(sizeof(AdlAdapterInfo) * numAdapters));
-    }
-
+    int getInfoRes = SafeAdlGetAdapterInfo(fnAdl2AdapterAdapterInfoGet_, fnAdlAdapterAdapterInfoGet_, context_, adapterInfos.data(), static_cast<int>(sizeof(AdlAdapterInfo) * numAdapters));
     if (getInfoRes != 0) {
         return -1;
     }
@@ -188,6 +246,134 @@ int AdlCollector::ResolveAmdAdapterIndex(uint32_t deviceIndex) {
     return amdAdapterIndices[0];
 }
 
+bool AdlCollector::QueryDeviceRaw(int adlAdapterIndex, bool needMem, AdlRawQueryData* out) const {
+    if (!out) return false;
+
+    // 1. Utilization
+    if (fnAdl2Overdrive6CurrentStatusGet_ && context_) {
+        AdlPMActivity act{};
+        act.iSize = sizeof(AdlPMActivity);
+        if (fnAdl2Overdrive6CurrentStatusGet_(context_, adlAdapterIndex, &act) == 0) {
+            out->utilPercent = static_cast<double>(act.iActivityPercent);
+            out->hasUtil = true;
+        }
+    } else if (fnAdlOverdrive6CurrentStatusGet_) {
+        AdlPMActivity act{};
+        act.iSize = sizeof(AdlPMActivity);
+        if (fnAdlOverdrive6CurrentStatusGet_(adlAdapterIndex, &act) == 0) {
+            out->utilPercent = static_cast<double>(act.iActivityPercent);
+            out->hasUtil = true;
+        }
+    } else if (fnAdl2Overdrive5CurrentActivityGet_ && context_) {
+        AdlPMActivity act{};
+        act.iSize = sizeof(AdlPMActivity);
+        if (fnAdl2Overdrive5CurrentActivityGet_(context_, adlAdapterIndex, &act) == 0) {
+            out->utilPercent = static_cast<double>(act.iActivityPercent);
+            out->hasUtil = true;
+        }
+    } else if (fnAdlOverdrive5CurrentActivityGet_) {
+        AdlPMActivity act{};
+        act.iSize = sizeof(AdlPMActivity);
+        if (fnAdlOverdrive5CurrentActivityGet_(adlAdapterIndex, &act) == 0) {
+            out->utilPercent = static_cast<double>(act.iActivityPercent);
+            out->hasUtil = true;
+        }
+    }
+
+    // 2. Temperature (OverdriveN thermal controller index 1 is core edge temperature)
+    if (fnAdl2OverdriveNTemperatureGet_ && context_) {
+        int tempMilliC = 0;
+        if (fnAdl2OverdriveNTemperatureGet_(context_, adlAdapterIndex, 1, &tempMilliC) == 0) {
+            out->tempC = static_cast<uint32_t>(tempMilliC / 1000);
+            out->hasTemp = true;
+        }
+    } else if (fnAdlOverdrive6TemperatureGet_) {
+        AdlTemperature temp{};
+        temp.iSize = sizeof(AdlTemperature);
+        if (fnAdlOverdrive6TemperatureGet_(adlAdapterIndex, &temp) == 0) {
+            out->tempC = static_cast<uint32_t>(temp.iTemperature / 1000);
+            out->hasTemp = true;
+        }
+    }
+
+    // 3. Board Power Wattage
+    if (fnAdl2Overdrive6CurrentPowerGet_ && context_) {
+        int powerValue = 0; // Type 0 = current power
+        if (fnAdl2Overdrive6CurrentPowerGet_(context_, adlAdapterIndex, 0, &powerValue) == 0) {
+            if (powerValue > 50000) {
+                out->powerWatts = static_cast<uint32_t>((powerValue + 500) / 1000);
+            } else if (powerValue > 256) {
+                out->powerWatts = static_cast<uint32_t>(powerValue >> 8);
+            } else {
+                out->powerWatts = static_cast<uint32_t>(powerValue);
+            }
+            out->hasPower = true;
+        }
+    } else if (fnAdlOverdrive6CurrentPowerGet_) {
+        int powerValue = 0;
+        if (fnAdlOverdrive6CurrentPowerGet_(adlAdapterIndex, 0, &powerValue) == 0) {
+            if (powerValue > 50000) {
+                out->powerWatts = static_cast<uint32_t>((powerValue + 500) / 1000);
+            } else if (powerValue > 256) {
+                out->powerWatts = static_cast<uint32_t>(powerValue >> 8);
+            } else {
+                out->powerWatts = static_cast<uint32_t>(powerValue);
+            }
+            out->hasPower = true;
+        }
+    }
+
+    // 4. Fan Speed
+    if (fnAdl2OverdriveNFanSpeedGet_ && context_) {
+        AdlFanSpeedValue fanVal{};
+        fanVal.iSize = sizeof(AdlFanSpeedValue);
+        fanVal.iSpeedType = 2; // Query RPM
+        if (fnAdl2OverdriveNFanSpeedGet_(context_, adlAdapterIndex, 1, &fanVal) == 0 && fanVal.iFanSpeed >= 0) {
+            out->fanRpm = static_cast<uint32_t>(fanVal.iFanSpeed);
+            out->hasFanRpm = true;
+        }
+
+        fanVal.iSpeedType = 1; // Query percentage
+        if (fnAdl2OverdriveNFanSpeedGet_(context_, adlAdapterIndex, 1, &fanVal) == 0 && fanVal.iFanSpeed >= 0 && fanVal.iFanSpeed <= 100) {
+            out->fanPct = static_cast<uint32_t>(fanVal.iFanSpeed);
+            out->hasFanPct = true;
+        }
+    } else if (fnAdlOverdrive6FanSpeedGet_) {
+        AdlFanSpeedValue fanVal{};
+        fanVal.iSize = sizeof(AdlFanSpeedValue);
+        fanVal.iSpeedType = 2; // Query RPM
+        if (fnAdlOverdrive6FanSpeedGet_(adlAdapterIndex, &fanVal) == 0 && fanVal.iFanSpeed >= 0) {
+            out->fanRpm = static_cast<uint32_t>(fanVal.iFanSpeed);
+            out->hasFanRpm = true;
+        }
+
+        fanVal.iSpeedType = 1; // Query percentage
+        if (fnAdlOverdrive6FanSpeedGet_(adlAdapterIndex, &fanVal) == 0 && fanVal.iFanSpeed >= 0 && fanVal.iFanSpeed <= 100) {
+            out->fanPct = static_cast<uint32_t>(fanVal.iFanSpeed);
+            out->hasFanPct = true;
+        }
+    }
+
+    // 5. Memory Info
+    if (needMem) {
+        if (fnAdl2AdapterMemoryInfoGet_ && context_) {
+            AdlMemoryInfo memInfo{};
+            if (fnAdl2AdapterMemoryInfoGet_(context_, adlAdapterIndex, &memInfo) == 0 && memInfo.iMemorySize > 0) {
+                out->memTotalBytes = static_cast<uint64_t>(memInfo.iMemorySize);
+                out->hasMemTotal = true;
+            }
+        } else if (fnAdlAdapterMemoryInfoGet_) {
+            AdlMemoryInfo memInfo{};
+            if (fnAdlAdapterMemoryInfoGet_(adlAdapterIndex, &memInfo) == 0 && memInfo.iMemorySize > 0) {
+                out->memTotalBytes = static_cast<uint64_t>(memInfo.iMemorySize);
+                out->hasMemTotal = true;
+            }
+        }
+    }
+
+    return true;
+}
+
 bool AdlCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
     if (!isAvailable_) {
         return false;
@@ -198,114 +384,33 @@ bool AdlCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
         return false;
     }
 
+    AdlRawQueryData rawData{};
+    bool needMem = (metrics.memoryTotalBytes == 0);
+
+    if (!SafeExecuteAdlQuery(this, adlAdapterIndex, needMem, &rawData)) {
+        UnloadAdl();
+        return false;
+    }
+
     metrics.isAvailable = true;
 
-    // 1. Utilization
-    if (fnAdl2Overdrive6CurrentStatusGet_ && context_) {
-        AdlPMActivity act{};
-        act.iSize = sizeof(AdlPMActivity);
-        if (fnAdl2Overdrive6CurrentStatusGet_(context_, adlAdapterIndex, &act) == 0) {
-            metrics.utilizationPercent = static_cast<double>(act.iActivityPercent);
-        }
-    } else if (fnAdlOverdrive6CurrentStatusGet_) {
-        AdlPMActivity act{};
-        act.iSize = sizeof(AdlPMActivity);
-        if (fnAdlOverdrive6CurrentStatusGet_(adlAdapterIndex, &act) == 0) {
-            metrics.utilizationPercent = static_cast<double>(act.iActivityPercent);
-        }
-    } else if (fnAdl2Overdrive5CurrentActivityGet_ && context_) {
-        AdlPMActivity act{};
-        act.iSize = sizeof(AdlPMActivity);
-        if (fnAdl2Overdrive5CurrentActivityGet_(context_, adlAdapterIndex, &act) == 0) {
-            metrics.utilizationPercent = static_cast<double>(act.iActivityPercent);
-        }
-    } else if (fnAdlOverdrive5CurrentActivityGet_) {
-        AdlPMActivity act{};
-        act.iSize = sizeof(AdlPMActivity);
-        if (fnAdlOverdrive5CurrentActivityGet_(adlAdapterIndex, &act) == 0) {
-            metrics.utilizationPercent = static_cast<double>(act.iActivityPercent);
-        }
+    if (rawData.hasUtil) {
+        metrics.utilizationPercent = rawData.utilPercent;
     }
-
-    // 2. Temperature (OverdriveN thermal controller index 1 is core edge temperature)
-    if (fnAdl2OverdriveNTemperatureGet_ && context_) {
-        int tempMilliC = 0;
-        if (fnAdl2OverdriveNTemperatureGet_(context_, adlAdapterIndex, 1, &tempMilliC) == 0) {
-            metrics.temperatureC = static_cast<uint32_t>(tempMilliC / 1000);
-        }
-    } else if (fnAdlOverdrive6TemperatureGet_) {
-        AdlTemperature temp{};
-        temp.iSize = sizeof(AdlTemperature);
-        if (fnAdlOverdrive6TemperatureGet_(adlAdapterIndex, &temp) == 0) {
-            metrics.temperatureC = static_cast<uint32_t>(temp.iTemperature / 1000);
-        }
+    if (rawData.hasTemp) {
+        metrics.temperatureC = rawData.tempC;
     }
-
-    // 3. Board Power Wattage
-    if (fnAdl2Overdrive6CurrentPowerGet_ && context_) {
-        int powerValue = 0; // Type 0 = current power
-        if (fnAdl2Overdrive6CurrentPowerGet_(context_, adlAdapterIndex, 0, &powerValue) == 0) {
-            if (powerValue > 50000) {
-                metrics.powerWatts = static_cast<uint32_t>((powerValue + 500) / 1000);
-            } else if (powerValue > 256) {
-                metrics.powerWatts = static_cast<uint32_t>(powerValue >> 8);
-            } else {
-                metrics.powerWatts = static_cast<uint32_t>(powerValue);
-            }
-        }
-    } else if (fnAdlOverdrive6CurrentPowerGet_) {
-        int powerValue = 0;
-        if (fnAdlOverdrive6CurrentPowerGet_(adlAdapterIndex, 0, &powerValue) == 0) {
-            if (powerValue > 50000) {
-                metrics.powerWatts = static_cast<uint32_t>((powerValue + 500) / 1000);
-            } else if (powerValue > 256) {
-                metrics.powerWatts = static_cast<uint32_t>(powerValue >> 8);
-            } else {
-                metrics.powerWatts = static_cast<uint32_t>(powerValue);
-            }
-        }
+    if (rawData.hasPower) {
+        metrics.powerWatts = rawData.powerWatts;
     }
-
-    // 4. Fan Speed
-    if (fnAdl2OverdriveNFanSpeedGet_ && context_) {
-        AdlFanSpeedValue fanVal{};
-        fanVal.iSize = sizeof(AdlFanSpeedValue);
-        fanVal.iSpeedType = 2; // Query RPM
-        if (fnAdl2OverdriveNFanSpeedGet_(context_, adlAdapterIndex, 1, &fanVal) == 0 && fanVal.iFanSpeed >= 0) {
-            metrics.fanRpm = static_cast<uint32_t>(fanVal.iFanSpeed);
-        }
-
-        fanVal.iSpeedType = 1; // Query percentage
-        if (fnAdl2OverdriveNFanSpeedGet_(context_, adlAdapterIndex, 1, &fanVal) == 0 && fanVal.iFanSpeed >= 0 && fanVal.iFanSpeed <= 100) {
-            metrics.fanSpeedPercent = static_cast<uint32_t>(fanVal.iFanSpeed);
-        }
-    } else if (fnAdlOverdrive6FanSpeedGet_) {
-        AdlFanSpeedValue fanVal{};
-        fanVal.iSize = sizeof(AdlFanSpeedValue);
-        fanVal.iSpeedType = 2; // Query RPM
-        if (fnAdlOverdrive6FanSpeedGet_(adlAdapterIndex, &fanVal) == 0 && fanVal.iFanSpeed >= 0) {
-            metrics.fanRpm = static_cast<uint32_t>(fanVal.iFanSpeed);
-        }
-
-        fanVal.iSpeedType = 1; // Query percentage
-        if (fnAdlOverdrive6FanSpeedGet_(adlAdapterIndex, &fanVal) == 0 && fanVal.iFanSpeed >= 0 && fanVal.iFanSpeed <= 100) {
-            metrics.fanSpeedPercent = static_cast<uint32_t>(fanVal.iFanSpeed);
-        }
+    if (rawData.hasFanRpm) {
+        metrics.fanRpm = rawData.fanRpm;
     }
-
-    // 5. Memory Info
-    if (metrics.memoryTotalBytes == 0) {
-        if (fnAdl2AdapterMemoryInfoGet_ && context_) {
-            AdlMemoryInfo memInfo{};
-            if (fnAdl2AdapterMemoryInfoGet_(context_, adlAdapterIndex, &memInfo) == 0 && memInfo.iMemorySize > 0) {
-                metrics.memoryTotalBytes = static_cast<uint64_t>(memInfo.iMemorySize);
-            }
-        } else if (fnAdlAdapterMemoryInfoGet_) {
-            AdlMemoryInfo memInfo{};
-            if (fnAdlAdapterMemoryInfoGet_(adlAdapterIndex, &memInfo) == 0 && memInfo.iMemorySize > 0) {
-                metrics.memoryTotalBytes = static_cast<uint64_t>(memInfo.iMemorySize);
-            }
-        }
+    if (rawData.hasFanPct) {
+        metrics.fanSpeedPercent = rawData.fanPct;
+    }
+    if (rawData.hasMemTotal && metrics.memoryTotalBytes == 0) {
+        metrics.memoryTotalBytes = rawData.memTotalBytes;
     }
 
     return true;

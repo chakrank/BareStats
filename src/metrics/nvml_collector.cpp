@@ -22,24 +22,72 @@
 
 namespace BareStats {
 
-struct NvmlUtilization {
-    unsigned int gpu;
-    unsigned int memory;
-};
+#ifdef _WIN32
+__declspec(noinline) static int SafeExecuteNvmlInit(NvmlCollector::nvmlInit_t fn) {
+    __try {
+        return fn();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
 
-struct NvmlMemory {
-    unsigned long long total;
-    unsigned long long free;
-    unsigned long long used;
-};
+__declspec(noinline) static void SafeExecuteNvmlShutdown(NvmlCollector::nvmlShutdown_t fn) {
+    __try {
+        fn();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 
-struct NvmlMemory_v2 {
-    unsigned int version;
-    unsigned long long total;
-    unsigned long long reserved;
-    unsigned long long free;
-    unsigned long long used;
-};
+__declspec(noinline) static int SafeExecuteGetHandle(
+    NvmlCollector::nvmlDeviceGetHandleByIndex_t fn,
+    uint32_t deviceIndex,
+    void** outHandle)
+{
+    __try {
+        return fn(deviceIndex, outHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+__declspec(noinline) bool SafeExecuteNvmlQuery(
+    const NvmlCollector* self,
+    void* handle,
+    bool needName,
+    NvmlCollector::RawQueryData* out)
+{
+    __try {
+        return self->QueryDeviceRaw(handle, needName, out);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+#else
+static int SafeExecuteNvmlInit(NvmlCollector::nvmlInit_t fn) {
+    return fn();
+}
+
+static void SafeExecuteNvmlShutdown(NvmlCollector::nvmlShutdown_t fn) {
+    fn();
+}
+
+static int SafeExecuteGetHandle(
+    NvmlCollector::nvmlDeviceGetHandleByIndex_t fn,
+    uint32_t deviceIndex,
+    void** outHandle)
+{
+    return fn(deviceIndex, outHandle);
+}
+
+static bool SafeExecuteNvmlQuery(
+    const NvmlCollector* self,
+    void* handle,
+    bool needName,
+    NvmlCollector::RawQueryData* out)
+{
+    return self->QueryDeviceRaw(handle, needName, out);
+}
+#endif
 
 NvmlCollector::NvmlCollector(const char* customDllPath) {
     LoadNvml(customDllPath);
@@ -134,7 +182,7 @@ bool NvmlCollector::LoadNvml(const char* customDllPath) {
         return false;
     }
 
-    int res = fnNvmlInit_();
+    int res = SafeExecuteNvmlInit(fnNvmlInit_);
     if (res != 0) { // NVML_SUCCESS = 0
         UnloadNvml();
         return false;
@@ -146,7 +194,7 @@ bool NvmlCollector::LoadNvml(const char* customDllPath) {
 
 void NvmlCollector::UnloadNvml() {
     if (isAvailable_ && fnNvmlShutdown_) {
-        fnNvmlShutdown_();
+        SafeExecuteNvmlShutdown(fnNvmlShutdown_);
     }
     if (nvmlDll_) {
         FREE_LIB(nvmlDll_);
@@ -167,121 +215,162 @@ void NvmlCollector::Shutdown() {
     UnloadNvml();
 }
 
-bool NvmlCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
-    if (!isAvailable_ || !fnNvmlDeviceGetHandleByIndex_) {
-        return false;
-    }
-
-    if (!deviceHandle_ || activeDeviceIndex_ != deviceIndex) {
-        void* handle = nullptr;
-        int res = fnNvmlDeviceGetHandleByIndex_(deviceIndex, &handle);
-        if (res != 0 || !handle) {
-            if (res == 1 || res == 9 || res == 15 || res == 16) {
-                // Driver reset, GPU lost, or uninitialized
-                UnloadNvml();
-            }
-            return false;
-        }
-        deviceHandle_ = handle;
-        activeDeviceIndex_ = deviceIndex;
-    }
-
-    metrics.isAvailable = true;
+bool NvmlCollector::QueryDeviceRaw(void* handle, bool needName, RawQueryData* out) const {
+    if (!handle || !out) return false;
 
     // Get device name if not set
-    if (metrics.name.empty() && fnNvmlDeviceGetName_) {
-        char nameBuf[96] = {0};
-        if (fnNvmlDeviceGetName_(deviceHandle_, nameBuf, sizeof(nameBuf)) == 0) {
-            metrics.name = nameBuf;
+    if (needName && fnNvmlDeviceGetName_) {
+        if (fnNvmlDeviceGetName_(handle, out->nameBuf, sizeof(out->nameBuf)) == 0) {
+            out->hasName = true;
         }
     }
 
     // Utilization
     if (fnNvmlDeviceGetUtilizationRates_) {
-        NvmlUtilization util{};
-        int res = fnNvmlDeviceGetUtilizationRates_(deviceHandle_, &util);
+        int res = fnNvmlDeviceGetUtilizationRates_(handle, &out->util);
         if (res == 0) {
-            metrics.utilizationPercent = static_cast<double>(util.gpu);
+            out->hasUtil = true;
         } else if (res == 1 || res == 9 || res == 15 || res == 16) {
-            UnloadNvml();
             return false;
         }
     }
 
     // Memory (prefer v2 to exclude internal driver/hardware reservations)
     if (fnNvmlDeviceGetMemoryInfo_v2_) {
-        NvmlMemory_v2 mem2{};
-        mem2.version = static_cast<unsigned int>(sizeof(NvmlMemory_v2) | (2 << 24));
-        if (fnNvmlDeviceGetMemoryInfo_v2_(deviceHandle_, &mem2) == 0) {
-            metrics.memoryTotalBytes = mem2.total;
-            metrics.memoryReservedBytes = mem2.reserved;
-            metrics.memoryUsedBytes = mem2.used;
+        out->mem2.version = static_cast<unsigned int>(sizeof(NvmlMemory_v2) | (2 << 24));
+        if (fnNvmlDeviceGetMemoryInfo_v2_(handle, &out->mem2) == 0) {
+            out->hasMem2 = true;
         }
     } else if (fnNvmlDeviceGetMemoryInfo_) {
-        NvmlMemory mem{};
-        if (fnNvmlDeviceGetMemoryInfo_(deviceHandle_, &mem) == 0) {
-            metrics.memoryTotalBytes = mem.total;
-            metrics.memoryUsedBytes = mem.used;
+        if (fnNvmlDeviceGetMemoryInfo_(handle, &out->mem) == 0) {
+            out->hasMem = true;
         }
     }
 
     // Temperature (0 = NVML_TEMPERATURE_GPU)
     if (fnNvmlDeviceGetTemperature_) {
-        unsigned int temp = 0;
-        if (fnNvmlDeviceGetTemperature_(deviceHandle_, 0, &temp) == 0) {
-            metrics.temperatureC = temp;
+        if (fnNvmlDeviceGetTemperature_(handle, 0, &out->temp) == 0) {
+            out->hasTemp = true;
         }
     }
 
     // Temperature Slowdown Threshold (1 = NVML_TEMPERATURE_THRESHOLD_SLOWDOWN)
     if (fnNvmlDeviceGetTemperatureThreshold_) {
-        unsigned int slowdownTemp = 0;
-        if (fnNvmlDeviceGetTemperatureThreshold_(deviceHandle_, 1, &slowdownTemp) == 0) {
-            metrics.tempSlowdownLimitC = slowdownTemp;
+        if (fnNvmlDeviceGetTemperatureThreshold_(handle, 1, &out->slowdownTemp) == 0) {
+            out->hasSlowdownTemp = true;
         }
     }
 
     // Power (mW -> W)
     if (fnNvmlDeviceGetPowerUsage_) {
-        unsigned int powerMw = 0;
-        if (fnNvmlDeviceGetPowerUsage_(deviceHandle_, &powerMw) == 0) {
-            metrics.powerWatts = (powerMw + 500) / 1000; // Rounded to nearest Watt
+        if (fnNvmlDeviceGetPowerUsage_(handle, &out->powerMw) == 0) {
+            out->hasPower = true;
         }
     }
 
     // Power Limit (mW -> W)
     if (fnNvmlDeviceGetEnforcedPowerLimit_) {
         unsigned int limitMw = 0;
-        if (fnNvmlDeviceGetEnforcedPowerLimit_(deviceHandle_, &limitMw) == 0 && limitMw > 0) {
-            metrics.powerLimitWatts = (limitMw + 500) / 1000;
+        if (fnNvmlDeviceGetEnforcedPowerLimit_(handle, &limitMw) == 0 && limitMw > 0) {
+            out->powerLimitMw = limitMw;
+            out->hasPowerLimit = true;
         }
     }
-    if (!metrics.powerLimitWatts.has_value() && fnNvmlDeviceGetPowerManagementLimit_) {
+    if (!out->hasPowerLimit && fnNvmlDeviceGetPowerManagementLimit_) {
         unsigned int limitMw = 0;
-        if (fnNvmlDeviceGetPowerManagementLimit_(deviceHandle_, &limitMw) == 0 && limitMw > 0) {
-            metrics.powerLimitWatts = (limitMw + 500) / 1000;
+        if (fnNvmlDeviceGetPowerManagementLimit_(handle, &limitMw) == 0 && limitMw > 0) {
+            out->powerLimitMw = limitMw;
+            out->hasPowerLimit = true;
         }
     }
 
     // Fan Speed
-    // Try FanSpeed (percentage)
     if (fnNvmlDeviceGetFanSpeed_) {
-        unsigned int fanPct = 0;
-        if (fnNvmlDeviceGetFanSpeed_(deviceHandle_, &fanPct) == 0) {
-            metrics.fanSpeedPercent = fanPct;
+        if (fnNvmlDeviceGetFanSpeed_(handle, &out->fanPct) == 0) {
+            out->hasFanPct = true;
         }
     }
 
-    // Try FanSpeed_v2 (fan 0)
     if (fnNvmlDeviceGetFanSpeed_v2_) {
-        unsigned int fanSpeedVal = 0;
-        if (fnNvmlDeviceGetFanSpeed_v2_(deviceHandle_, 0, &fanSpeedVal) == 0) {
-            // Some drivers return RPM or % in fanSpeedVal
-            if (fanSpeedVal > 100) {
-                metrics.fanRpm = fanSpeedVal;
-            } else if (!metrics.fanSpeedPercent.has_value()) {
-                metrics.fanSpeedPercent = fanSpeedVal;
-            }
+        if (fnNvmlDeviceGetFanSpeed_v2_(handle, 0, &out->fanSpeedVal) == 0) {
+            out->hasFanSpeedVal = true;
+        }
+    }
+
+    return true;
+}
+
+bool NvmlCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
+    if (!isAvailable_ || !fnNvmlDeviceGetHandleByIndex_) {
+        return false;
+    }
+
+    // Always validate and retrieve handle to guard against D3-cold / driver state resets
+    void* handle = nullptr;
+    int handleRes = SafeExecuteGetHandle(fnNvmlDeviceGetHandleByIndex_, deviceIndex, &handle);
+    if (handleRes != 0 || !handle) {
+        if (handleRes == 1 || handleRes == 9 || handleRes == 15 || handleRes == 16 || handleRes == -1) {
+            // Driver reset, GPU lost, uninitialized, or access violation
+            UnloadNvml();
+        }
+        return false;
+    }
+
+    deviceHandle_ = handle;
+    activeDeviceIndex_ = deviceIndex;
+
+    RawQueryData rawData{};
+    bool needName = metrics.name.empty();
+
+    if (!SafeExecuteNvmlQuery(this, handle, needName, &rawData)) {
+        UnloadNvml();
+        return false;
+    }
+
+    metrics.isAvailable = true;
+
+    if (rawData.hasName) {
+        metrics.name = rawData.nameBuf;
+    }
+
+    if (rawData.hasUtil) {
+        metrics.utilizationPercent = static_cast<double>(rawData.util.gpu);
+    }
+
+    if (rawData.hasMem2) {
+        metrics.memoryTotalBytes = rawData.mem2.total;
+        metrics.memoryReservedBytes = rawData.mem2.reserved;
+        metrics.memoryUsedBytes = rawData.mem2.used;
+    } else if (rawData.hasMem) {
+        metrics.memoryTotalBytes = rawData.mem.total;
+        metrics.memoryUsedBytes = rawData.mem.used;
+    }
+
+    if (rawData.hasTemp) {
+        metrics.temperatureC = rawData.temp;
+    }
+
+    if (rawData.hasSlowdownTemp) {
+        metrics.tempSlowdownLimitC = rawData.slowdownTemp;
+    }
+
+    if (rawData.hasPower) {
+        metrics.powerWatts = (rawData.powerMw + 500) / 1000;
+    }
+
+    if (rawData.hasPowerLimit) {
+        metrics.powerLimitWatts = (rawData.powerLimitMw + 500) / 1000;
+    }
+
+    if (rawData.hasFanPct) {
+        metrics.fanSpeedPercent = rawData.fanPct;
+    }
+
+    if (rawData.hasFanSpeedVal) {
+        if (rawData.fanSpeedVal > 100) {
+            metrics.fanRpm = rawData.fanSpeedVal;
+        } else if (!metrics.fanSpeedPercent.has_value()) {
+            metrics.fanSpeedPercent = rawData.fanSpeedVal;
         }
     }
 

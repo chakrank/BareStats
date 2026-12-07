@@ -263,11 +263,21 @@ else()
 endif()
 
 # Copy config.example.ini to build output
-add_custom_command(TARGET BareStats POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${CMAKE_CURRENT_SOURCE_DIR}/config.example.ini"
-    "$<TARGET_FILE_DIR:BareStats>/config.example.ini"
-)
+if (APPLE)
+    add_custom_command(TARGET BareStats POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_BUNDLE_CONTENT_DIR:BareStats>/Resources"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/config.example.ini"
+        "$<TARGET_BUNDLE_CONTENT_DIR:BareStats>/Resources/config.example.ini"
+    )
+else()
+    add_custom_command(TARGET BareStats POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/config.example.ini"
+        "$<TARGET_FILE_DIR:BareStats>/config.example.ini"
+    )
+endif()
 
 option(BARESTATS_BUILD_TESTS "Build BareStats automated verification test suite and driver mocks" ON)
 
@@ -414,6 +424,19 @@ if (APPLE)
     install(FILES resources/macos/barestats.icns
         DESTINATION BareStats.app/Contents/Resources
     )
+    install(CODE [[
+        set(_bundle_dir "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/BareStats.app")
+        if(EXISTS "${_bundle_dir}")
+            execute_process(COMMAND chmod +x "${_bundle_dir}/Contents/MacOS/BareStats")
+            execute_process(
+                COMMAND codesign --force --deep --sign - "${_bundle_dir}"
+                RESULT_VARIABLE _codesign_rc
+            )
+            if(NOT _codesign_rc EQUAL 0)
+                message(FATAL_ERROR "codesign failed for ${_bundle_dir}")
+            endif()
+        endif()
+    ]])
 elseif (UNIX)
     install(TARGETS BareStats
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

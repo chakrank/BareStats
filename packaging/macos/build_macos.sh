@@ -85,9 +85,18 @@ fi
 TAR_DEST="${DIST_DIR}/barestats-${VERSION}-macOS.tar.gz"
 echo "Creating macOS distribution tarball: ${TAR_DEST}"
 if [ -f "${BUILD_DIR}/barestats" ]; then
-    tar -czf "${TAR_DEST}" -C "${BUILD_DIR}" BareStats.app barestats
+    COPYFILE_DISABLE=1 tar -czf "${TAR_DEST}" -C "${BUILD_DIR}" BareStats.app barestats
 else
-    tar -czf "${TAR_DEST}" -C "${BUILD_DIR}" BareStats.app
+    COPYFILE_DISABLE=1 tar -czf "${TAR_DEST}" -C "${BUILD_DIR}" BareStats.app
+fi
+
+if [ -f "${DMG_DEST}" ] && command -v hdiutil >/dev/null 2>&1 && command -v codesign >/dev/null 2>&1; then
+    VERIFY_MNT="${BUILD_DIR}/dmg_verify"
+    mkdir -p "${VERIFY_MNT}"
+    if hdiutil attach "${DMG_DEST}" -mountpoint "${VERIFY_MNT}" -nobrowse -readonly >/dev/null; then
+        codesign --verify --deep --strict --verbose=2 "${VERIFY_MNT}/BareStats.app"
+        hdiutil detach "${VERIFY_MNT}" -quiet || true
+    fi
 fi
 
 # Backward compatibility copy

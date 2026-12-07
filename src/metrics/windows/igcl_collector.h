@@ -18,12 +18,6 @@ public:
     void Shutdown();
     bool LoadIgcl(const char* customDllPath = nullptr);
 
-private:
-    HMODULE igclDll_ = nullptr;
-    std::string customDllPath_;
-    void* apiHandle_ = nullptr;
-    bool isAvailable_ = false;
-
     // Structs for IGCL C API
     struct CtlInitArgs {
         uint32_t Size;
@@ -73,6 +67,12 @@ private:
     typedef int (*ctlGetPowerTelemetry_t)(void*, CtlPowerArgs*, CtlPowerTelemetry*);
     typedef int (*ctlGetFanSpeed_t)(void*, void*, CtlFanSpeed*);
 
+private:
+    HMODULE igclDll_ = nullptr;
+    std::string customDllPath_;
+    void* apiHandle_ = nullptr;
+    bool isAvailable_ = false;
+
     ctlInit_t fnCtlInit_ = nullptr;
     ctlClose_t fnCtlClose_ = nullptr;
     ctlEnumerateDevices_t fnCtlEnumerateDevices_ = nullptr;
@@ -82,6 +82,22 @@ private:
 
     bool LoadIgcl();
     void UnloadIgcl();
+
+    struct IgclRawQueryData {
+        bool hasTemp = false;
+        uint32_t tempC = 0;
+        bool hasPower = false;
+        uint32_t powerWatts = 0;
+        bool hasPowerLimit = false;
+        uint32_t powerLimitWatts = 0;
+        bool hasFanRpm = false;
+        uint32_t fanRpm = 0;
+        bool hasFanPct = false;
+        uint32_t fanPct = 0;
+    };
+
+    bool QueryDeviceRaw(void* hDevice, IgclRawQueryData* out) const;
+    friend bool SafeExecuteIgclQuery(const IgclCollector* self, void* hDevice, IgclRawQueryData* out);
 };
 
 } // namespace BareStats

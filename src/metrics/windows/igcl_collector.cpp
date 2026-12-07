@@ -3,6 +3,41 @@
 
 namespace BareStats {
 
+__declspec(noinline) static int SafeCtlInit(IgclCollector::ctlInit_t fn, IgclCollector::CtlInitArgs* args, void** outHandle) {
+    __try {
+        return fn(args, outHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+__declspec(noinline) static void SafeCtlClose(IgclCollector::ctlClose_t fn, void* handle) {
+    __try {
+        fn(handle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+__declspec(noinline) static int SafeCtlEnumerateDevices(IgclCollector::ctlEnumerateDevices_t fn, void* handle, uint32_t* count, void** devices) {
+    __try {
+        return fn(handle, count, devices);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+__declspec(noinline) bool SafeExecuteIgclQuery(
+    const IgclCollector* self,
+    void* hDevice,
+    IgclCollector::IgclRawQueryData* out)
+{
+    __try {
+        return self->QueryDeviceRaw(hDevice, out);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 IgclCollector::IgclCollector(const char* customDllPath) {
     LoadIgcl(customDllPath);
 }
@@ -54,7 +89,7 @@ bool IgclCollector::LoadIgcl(const char* customDllPath) {
     initArgs.Version = 0;
     initArgs.AppVersion = 0x00010000; // 1.0
 
-    if (fnCtlInit_(&initArgs, &apiHandle_) != 0 || !apiHandle_) {
+    if (SafeCtlInit(fnCtlInit_, &initArgs, &apiHandle_) != 0 || !apiHandle_) {
         UnloadIgcl();
         return false;
     }
@@ -65,7 +100,7 @@ bool IgclCollector::LoadIgcl(const char* customDllPath) {
 
 void IgclCollector::UnloadIgcl() {
     if (fnCtlClose_ && apiHandle_) {
-        fnCtlClose_(apiHandle_);
+        SafeCtlClose(fnCtlClose_, apiHandle_);
         apiHandle_ = nullptr;
     }
 
@@ -86,28 +121,8 @@ void IgclCollector::Shutdown() {
     UnloadIgcl();
 }
 
-bool IgclCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
-    if (!isAvailable_ || !apiHandle_) {
-        return false;
-    }
-
-    uint32_t deviceCount = 0;
-    if (fnCtlEnumerateDevices_(apiHandle_, &deviceCount, nullptr) != 0 || deviceCount == 0) {
-        return false;
-    }
-
-    std::vector<void*> devices(deviceCount, nullptr);
-    if (fnCtlEnumerateDevices_(apiHandle_, &deviceCount, devices.data()) != 0) {
-        return false;
-    }
-
-    uint32_t targetIdx = (deviceIndex < deviceCount) ? deviceIndex : 0;
-    void* hDevice = devices[targetIdx];
-    if (!hDevice) {
-        return false;
-    }
-
-    metrics.isAvailable = true;
+bool IgclCollector::QueryDeviceRaw(void* hDevice, IgclRawQueryData* out) const {
+    if (!hDevice || !out) return false;
 
     // 1. Temperature
     if (fnCtlGetTemperature_) {
@@ -117,7 +132,8 @@ bool IgclCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
         thermArgs.SensorType = 0; // Global/Package sensor
         double tempVal = 0.0;
         if (fnCtlGetTemperature_(hDevice, &thermArgs, &tempVal) == 0 && tempVal > 0.0) {
-            metrics.temperatureC = static_cast<uint32_t>(std::round(tempVal));
+            out->tempC = static_cast<uint32_t>(std::round(tempVal));
+            out->hasTemp = true;
         }
     }
 
@@ -131,10 +147,12 @@ bool IgclCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
         pwrTelem.Version = 0;
         if (fnCtlGetPowerTelemetry_(hDevice, &pwrArgs, &pwrTelem) == 0 && pwrTelem.bSupported) {
             if (pwrTelem.CurrentPowerWatts > 0.0) {
-                metrics.powerWatts = static_cast<uint32_t>(std::round(pwrTelem.CurrentPowerWatts));
+                out->powerWatts = static_cast<uint32_t>(std::round(pwrTelem.CurrentPowerWatts));
+                out->hasPower = true;
             }
             if (pwrTelem.SustainedPowerLimitWatts > 0.0) {
-                metrics.powerLimitWatts = static_cast<uint32_t>(std::round(pwrTelem.SustainedPowerLimitWatts));
+                out->powerLimitWatts = static_cast<uint32_t>(std::round(pwrTelem.SustainedPowerLimitWatts));
+                out->hasPowerLimit = true;
             }
         }
     }
@@ -146,12 +164,64 @@ bool IgclCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
         fanSpeed.Version = 0;
         if (fnCtlGetFanSpeed_(hDevice, nullptr, &fanSpeed) == 0) {
             if (fanSpeed.SpeedRPM > 0) {
-                metrics.fanRpm = static_cast<uint32_t>(fanSpeed.SpeedRPM);
+                out->fanRpm = static_cast<uint32_t>(fanSpeed.SpeedRPM);
+                out->hasFanRpm = true;
             }
             if (fanSpeed.SpeedPercent >= 0) {
-                metrics.fanSpeedPercent = static_cast<uint32_t>(fanSpeed.SpeedPercent);
+                out->fanPct = static_cast<uint32_t>(fanSpeed.SpeedPercent);
+                out->hasFanPct = true;
             }
         }
+    }
+
+    return true;
+}
+
+bool IgclCollector::Collect(GpuMetrics& metrics, uint32_t deviceIndex) {
+    if (!isAvailable_ || !apiHandle_ || !fnCtlEnumerateDevices_) {
+        return false;
+    }
+
+    uint32_t deviceCount = 0;
+    if (SafeCtlEnumerateDevices(fnCtlEnumerateDevices_, apiHandle_, &deviceCount, nullptr) != 0 || deviceCount == 0) {
+        UnloadIgcl();
+        return false;
+    }
+
+    std::vector<void*> devices(deviceCount, nullptr);
+    if (SafeCtlEnumerateDevices(fnCtlEnumerateDevices_, apiHandle_, &deviceCount, devices.data()) != 0) {
+        UnloadIgcl();
+        return false;
+    }
+
+    uint32_t targetIdx = (deviceIndex < deviceCount) ? deviceIndex : 0;
+    void* hDevice = devices[targetIdx];
+    if (!hDevice) {
+        return false;
+    }
+
+    IgclRawQueryData rawData{};
+    if (!SafeExecuteIgclQuery(this, hDevice, &rawData)) {
+        UnloadIgcl();
+        return false;
+    }
+
+    metrics.isAvailable = true;
+
+    if (rawData.hasTemp) {
+        metrics.temperatureC = rawData.tempC;
+    }
+    if (rawData.hasPower) {
+        metrics.powerWatts = rawData.powerWatts;
+    }
+    if (rawData.hasPowerLimit) {
+        metrics.powerLimitWatts = rawData.powerLimitWatts;
+    }
+    if (rawData.hasFanRpm) {
+        metrics.fanRpm = rawData.fanRpm;
+    }
+    if (rawData.hasFanPct) {
+        metrics.fanSpeedPercent = rawData.fanPct;
     }
 
     return true;

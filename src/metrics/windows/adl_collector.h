@@ -67,12 +67,6 @@ public:
     void Shutdown();
     bool LoadAdl(const char* customDllPath = nullptr);
 
-private:
-    HMODULE adlDll_ = nullptr;
-    std::string customDllPath_;
-    void* context_ = nullptr;
-    bool isAvailable_ = false;
-
     // Memory callbacks for ADL
     typedef void* (__cdecl *ADL_MAIN_MALLOC_CALLBACK)(int);
     typedef int (*ADL2_Main_Control_Create_t)(ADL_MAIN_MALLOC_CALLBACK, int, void**);
@@ -97,6 +91,12 @@ private:
     typedef int (*ADL_Overdrive5_CurrentActivity_Get_t)(int, AdlPMActivity*);
     typedef int (*ADL2_Adapter_MemoryInfo_Get_t)(void*, int, AdlMemoryInfo*);
     typedef int (*ADL_Adapter_MemoryInfo_Get_t)(int, AdlMemoryInfo*);
+
+private:
+    HMODULE adlDll_ = nullptr;
+    std::string customDllPath_;
+    void* context_ = nullptr;
+    bool isAvailable_ = false;
 
     ADL2_Main_Control_Create_t fnAdl2MainControlCreate_ = nullptr;
     ADL2_Main_Control_Destroy_t fnAdl2MainControlDestroy_ = nullptr;
@@ -124,6 +124,24 @@ private:
     bool LoadAdl();
     void UnloadAdl();
     int ResolveAmdAdapterIndex(uint32_t deviceIndex);
+
+    struct AdlRawQueryData {
+        bool hasUtil = false;
+        double utilPercent = 0.0;
+        bool hasTemp = false;
+        uint32_t tempC = 0;
+        bool hasPower = false;
+        uint32_t powerWatts = 0;
+        bool hasFanRpm = false;
+        uint32_t fanRpm = 0;
+        bool hasFanPct = false;
+        uint32_t fanPct = 0;
+        bool hasMemTotal = false;
+        uint64_t memTotalBytes = 0;
+    };
+
+    bool QueryDeviceRaw(int adlAdapterIndex, bool needMem, AdlRawQueryData* out) const;
+    friend bool SafeExecuteAdlQuery(const AdlCollector* self, int adlAdapterIndex, bool needMem, AdlRawQueryData* out);
 };
 
 } // namespace BareStats

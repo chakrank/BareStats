@@ -218,7 +218,10 @@ jobs:
         run: |
           cmake --build build --config Release
           chmod +x build/BareStats.app/Contents/MacOS/BareStats
-          codesign --force --deep --sign - build/BareStats.app || true
+          cp -f build/BareStats.app/Contents/MacOS/BareStats build/barestats
+          chmod +x build/barestats
+          codesign --force --deep --sign - build/BareStats.app
+          codesign --verify --deep --strict --verbose=2 build/BareStats.app
 
       - name: Execute Automated Test Suite
         run: |
@@ -231,13 +234,21 @@ jobs:
 
       - name: Prepare macOS Distribution Artifacts
         run: |
+          VERSION=$(grep -E 'project\(BareStats VERSION' CMakeLists.txt | awk '{print $3}')
+          VERSION="${VERSION:-1.4.0}"
           mkdir -p macos-artifacts
           cp -f build/*.dmg macos-artifacts/ || true
           if ls build/barestats-*-macOS.dmg 1>/dev/null 2>&1; then
-            cp -f build/barestats-*-macOS.dmg macos-artifacts/barestats-1.4.0-macOS.dmg
+            cp -f build/barestats-*-macOS.dmg "macos-artifacts/barestats-${VERSION}-macOS.dmg"
           fi
-          tar -czf macos-artifacts/barestats-1.4.0-macOS.tar.gz -C build BareStats.app
-          cp -f macos-artifacts/barestats-1.4.0-macOS.tar.gz macos-artifacts/BareStats-macOS-Universal.app.tar.gz
+          if [ -f "macos-artifacts/barestats-${VERSION}-macOS.dmg" ]; then
+            mkdir -p /tmp/barestats_dmg_verify
+            hdiutil attach "macos-artifacts/barestats-${VERSION}-macOS.dmg" -mountpoint /tmp/barestats_dmg_verify -nobrowse -readonly
+            codesign --verify --deep --strict --verbose=2 /tmp/barestats_dmg_verify/BareStats.app
+            hdiutil detach /tmp/barestats_dmg_verify -quiet || true
+          fi
+          COPYFILE_DISABLE=1 tar -czf "macos-artifacts/barestats-${VERSION}-macOS.tar.gz" -C build BareStats.app barestats
+          cp -f "macos-artifacts/barestats-${VERSION}-macOS.tar.gz" macos-artifacts/BareStats-macOS-Universal.app.tar.gz
           cd macos-artifacts
           for f in *; do
             if [ -f "$f" ] && [[ "$f" != *.sha256 ]] && [[ "$f" != SHA256SUMS* ]]; then
