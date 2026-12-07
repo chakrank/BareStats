@@ -243,9 +243,11 @@ jobs:
           fi
           if [ -f "macos-artifacts/barestats-${VERSION}-macOS.dmg" ]; then
             mkdir -p /tmp/barestats_dmg_verify
-            hdiutil attach "macos-artifacts/barestats-${VERSION}-macOS.dmg" -mountpoint /tmp/barestats_dmg_verify -nobrowse -readonly
+            hdiutil convert -quiet -format UDTO -o /tmp/barestats_dmg_verify.cdr "macos-artifacts/barestats-${VERSION}-macOS.dmg"
+            hdiutil attach /tmp/barestats_dmg_verify.cdr -mountpoint /tmp/barestats_dmg_verify -nobrowse -readonly
             codesign --verify --deep --strict --verbose=2 /tmp/barestats_dmg_verify/BareStats.app
             hdiutil detach /tmp/barestats_dmg_verify -quiet || true
+            rm -rf /tmp/barestats_dmg_verify /tmp/barestats_dmg_verify.cdr
           fi
           COPYFILE_DISABLE=1 tar -czf "macos-artifacts/barestats-${VERSION}-macOS.tar.gz" -C build BareStats.app barestats
           cp -f "macos-artifacts/barestats-${VERSION}-macOS.tar.gz" macos-artifacts/BareStats-macOS-Universal.app.tar.gz

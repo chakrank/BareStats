@@ -92,11 +92,15 @@ fi
 
 if [ -f "${DMG_DEST}" ] && command -v hdiutil >/dev/null 2>&1 && command -v codesign >/dev/null 2>&1; then
     VERIFY_MNT="${BUILD_DIR}/dmg_verify"
+    VERIFY_CDR="${BUILD_DIR}/dmg_verify.cdr"
+    rm -f "${VERIFY_CDR}"
     mkdir -p "${VERIFY_MNT}"
-    if hdiutil attach "${DMG_DEST}" -mountpoint "${VERIFY_MNT}" -nobrowse -readonly >/dev/null; then
+    hdiutil convert -quiet -format UDTO -o "${VERIFY_CDR}" "${DMG_DEST}"
+    if hdiutil attach "${VERIFY_CDR}" -mountpoint "${VERIFY_MNT}" -nobrowse -readonly >/dev/null; then
         codesign --verify --deep --strict --verbose=2 "${VERIFY_MNT}/BareStats.app"
         hdiutil detach "${VERIFY_MNT}" -quiet || true
     fi
+    rm -rf "${VERIFY_MNT}" "${VERIFY_CDR}"
 fi
 
 # Backward compatibility copy
