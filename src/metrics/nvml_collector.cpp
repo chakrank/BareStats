@@ -79,7 +79,7 @@ static int SafeExecuteGetHandle(
     return fn(deviceIndex, outHandle);
 }
 
-static bool SafeExecuteNvmlQuery(
+bool SafeExecuteNvmlQuery(
     const NvmlCollector* self,
     void* handle,
     bool needName,

@@ -102,9 +102,7 @@ private:
     };
 
     bool QueryDeviceRaw(void* handle, bool needName, RawQueryData* out) const;
-#ifdef _WIN32
     friend bool SafeExecuteNvmlQuery(const NvmlCollector* self, void* handle, bool needName, RawQueryData* out);
-#endif
 };
 
 } // namespace BareStats
